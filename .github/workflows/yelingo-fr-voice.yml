@@ -1,0 +1,67 @@
+name: Yelingo French Neural Voice Pilot
+on:
+  push:
+    branches:
+      - tooling/yelingo-fr-voice-20261128
+    paths:
+      - .github/workflows/yelingo-fr-voice.yml
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Setup Python and TTS
+        run: |
+          python -m pip install --disable-pip-version-check --quiet edge-tts
+      - name: Generate French neural narration
+        shell: bash
+        run: |
+          mkdir -p generated
+          python - <<'PY'
+          import asyncio, json, pathlib, traceback
+          import edge_tts
+          root=pathlib.Path("generated")
+          phrases=[
+            ("intro", "C'est ou il est ?"),
+            ("cest", "C'est. C'est un médecin."),
+            ("ilest", "Il est. Il est médecin."),
+            ("quiz", "Paul, médecin. C'est ou il est ?"),
+            ("answer", "Paul, il est médecin."),
+            ("remember", "À retenir !"),
+          ]
+          async def synth():
+            voices=await edge_tts.list_voices()
+            names={v["ShortName"] for v in voices}
+            preferred=["fr-FR-VivienneMultilingualNeural","fr-FR-DeniseNeural","fr-FR-CoralieNeural"]
+            voice=next((v for v in preferred if v in names),None)
+            if not voice: raise RuntimeError("Expected French neural voice unavailable")
+            clips=[]
+            for label,txt in phrases:
+              out=root/(label+".mp3")
+              timecode=[]
+              for attempt in range(3):
+                try:
+                  tts=edge_tts.Communicate(txt,voice=voice,rate="+3%",pitch="+0Hz")
+                  with out.open("wb") as f:
+                    async for msg in tts.stream():
+                      if msg["type"]=="audio":f.write(msg["data"])
+                      elif msg["type"]=="WordBoundary":
+                        timecode.append({"offset_100ns":msg["offset"],"duration_100ns":msg["duration"],"text":msg["text"]})
+                  if out.stat().st_size<1000:raise RuntimeError("Empty or tiny mp3")
+                  break
+                except Exception:
+                  if attempt==2: raise
+                  await asyncio.sleep(2+attempt*4)
+              clips.append({"label":label,"text":txt,"file":out.name,"bytes":out.stat().st_size,"word_boundaries":timecode})
+            (root/"manifest.json").write_text(json.dumps({"voice":voice,"locale":"fr-FR","generation":"Microsoft Edge neural TTS, not Azure Dragon HD","clips":clips},ensure_ascii=False,indent=2),encoding="utf-8")
+            print(json.dumps({"voice":voice,"files":[{k:v for k,v in x.items() if k!="word_boundaries"} for x in clips]},ensure_ascii=False))
+          asyncio.run(synth())
+          PY
+      - name: Upload voice clips
+        uses: actions/upload-artifact@v4
+        with:
+          name: yelingo-fr-vivienne-neural-pilot
+          path: generated/
+          retention-days: 7
